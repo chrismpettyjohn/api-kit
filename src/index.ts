@@ -5,3 +5,4 @@ export * from './core/options.js';
 
 export * from './common/zod.js';
 export * from './common/bearer.js';
+export * from './common/crypto.js';
