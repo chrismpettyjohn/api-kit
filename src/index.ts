@@ -9,3 +9,5 @@ export * from './common/crypto.js';
 export * from './common/bootstrap.js';
 export * from './common/app-version.js';
 export * from './common/request-logger.js';
+
+export * from './db/schema.js';
