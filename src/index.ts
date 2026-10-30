@@ -12,3 +12,4 @@ export * from './common/request-logger.js';
 
 export * from './db/schema.js';
 export * from './db/migrator.js';
+export * from './db/kit-tables.js';
