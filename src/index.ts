@@ -16,3 +16,4 @@ export * from './db/kit-tables.js';
 export * from './db/database.module.js';
 
 export * from './discord/discord.api.js';
+export * from './discord/discord-oauth.service.js';
