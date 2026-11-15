@@ -20,5 +20,7 @@ export * from './discord/discord-bot.service.js';
 export * from './discord/discord-oauth.service.js';
 
 export * from './auth/auth.hooks.js';
+export * from './auth/auth.guard.js';
 export * from './auth/auth.service.js';
 export * from './auth/token.service.js';
+export * from './auth/auth.decorators.js';
