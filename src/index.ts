@@ -25,3 +25,5 @@ export * from './auth/auth.module.js';
 export * from './auth/auth.service.js';
 export * from './auth/token.service.js';
 export * from './auth/auth.decorators.js';
+
+export * from './notification/notification.provider.js';
