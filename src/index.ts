@@ -26,6 +26,7 @@ export * from './auth/auth.service.js';
 export * from './auth/token.service.js';
 export * from './auth/auth.decorators.js';
 
+export * from './notification/notification.module.js';
 export * from './notification/notification.service.js';
 export * from './notification/discord-dm.provider.js';
 export * from './notification/notification.provider.js';
