@@ -34,3 +34,4 @@ export * from './notification/notification.provider.js';
 export * from './bridge/agent-source.js';
 export * from './bridge/bridge.guard.js';
 export * from './bridge/bridge.options.js';
+export * from './bridge/bridge.service.js';
