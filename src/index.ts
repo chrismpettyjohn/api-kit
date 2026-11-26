@@ -32,4 +32,5 @@ export * from './notification/discord-dm.provider.js';
 export * from './notification/notification.provider.js';
 
 export * from './bridge/agent-source.js';
+export * from './bridge/bridge.guard.js';
 export * from './bridge/bridge.options.js';
