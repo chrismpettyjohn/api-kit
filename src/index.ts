@@ -2,6 +2,7 @@ export * from './contracts/index.js';
 
 export * from './core/env.js';
 export * from './core/options.js';
+export * from './core/api-kit.module.js';
 
 export * from './common/zod.js';
 export * from './common/bearer.js';
