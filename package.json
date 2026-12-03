@@ -1,7 +1,28 @@
 {
   "name": "my-api-kit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reusable NestJS backend kit: Discord auth, JWT, notifications, bridges, Postgres migrations, bootstrap.",
+  "keywords": [
+    "nestjs",
+    "nest",
+    "backend",
+    "discord",
+    "auth",
+    "jwt",
+    "drizzle",
+    "postgres",
+    "migrations"
+  ],
+  "license": "MIT",
+  "author": "Christopher Pettyjohn",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chrismpettyjohn/my-api-kit.git"
+  },
+  "homepage": "https://github.com/chrismpettyjohn/my-api-kit#readme",
+  "bugs": {
+    "url": "https://github.com/chrismpettyjohn/my-api-kit/issues"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -19,11 +40,16 @@
     "dist",
     "src"
   ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepare": "bun run build",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "bun run typecheck && bun run build"
   },
   "dependencies": {
     "jose": "^5.9.6"
