@@ -17,7 +17,7 @@ export interface MigratorOptions {
   lockId: number;
   /** One-time adoption of a legacy drizzle-kit `drizzle.__drizzle_migrations` table. */
   adoptDrizzle?: boolean;
-  /** Module path the generated migration template imports `Sql` from. Default `@chrismpettyjohn/api-kit`. */
+  /** Module path the generated migration template imports `Sql` from. Default `@ex-operato/api-kit`. */
   templateImport?: string;
 }
 
@@ -65,7 +65,7 @@ export class Migrator {
     if (existsSync(file)) throw new Error(`${file} already exists`);
     writeFileSync(
       file,
-      `import type {Sql} from '${this.opts.templateImport ?? '@chrismpettyjohn/api-kit'}';
+      `import type {Sql} from '${this.opts.templateImport ?? '@ex-operato/api-kit'}';
 
 export async function up(sql: Sql) {
   await sql.unsafe(\`\`);

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@chrismpettyjohn/api-kit",
+      "name": "the-api-kit",
       "dependencies": {
         "jose": "^5.9.6",
       },
