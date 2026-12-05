@@ -10,6 +10,7 @@ export * from './common/crypto.js';
 export * from './common/bootstrap.js';
 export * from './common/app-version.js';
 export * from './common/request-logger.js';
+export * from './common/upgrade.js';
 
 export * from './db/schema.js';
 export * from './db/migrator.js';
@@ -37,3 +38,7 @@ export * from './bridge/bridge.guard.js';
 export * from './bridge/bridge.module.js';
 export * from './bridge/bridge.options.js';
 export * from './bridge/bridge.service.js';
+export * from './bridge/bridge.broker.js';
+
+export * from './realtime/realtime.module.js';
+export * from './realtime/realtime.service.js';

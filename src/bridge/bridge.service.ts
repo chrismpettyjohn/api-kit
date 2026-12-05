@@ -1,4 +1,4 @@
-import {and, eq} from 'drizzle-orm';
+import {and, eq, inArray} from 'drizzle-orm';
 import type {Response} from 'express';
 import {bridges, type BridgeRecord} from '../db/schema.js';
 import {DB, type KitDb} from '../db/database.module.js';
@@ -20,6 +20,11 @@ export const toBridge = (b: BridgeRecord): Bridge => ({
 
 @Injectable()
 export class BridgeService {
+  /** Ids of bridges with a live MQTT connection, kept by `BridgeBrokerService`. */
+  readonly connected = new Set<string>();
+  /** Closes a bridge's live connection; set by `BridgeBrokerService`. */
+  disconnect: (bridgeId: string) => void = () => {};
+
   constructor(
     @Inject(DB) private db: KitDb,
     @Inject(BRIDGE_OPTIONS) private opts: BridgeModuleOptions,
@@ -39,14 +44,16 @@ export class BridgeService {
   /** Issues a token and install commands. In `single` mode any existing bridge is replaced. */
   async create(userId: string): Promise<CreatedBridge> {
     const token = randomToken(32);
-    const b = await this.db.transaction(async tx => {
-      if (this.opts.mode === 'single') await tx.delete(bridges).where(eq(bridges.userId, userId));
+    const {b, replaced} = await this.db.transaction(async tx => {
+      const replaced =
+        this.opts.mode === 'single' ? await tx.delete(bridges).where(eq(bridges.userId, userId)).returning({id: bridges.id}) : [];
       const [row] = await tx
         .insert(bridges)
         .values({userId, tokenHash: sha256Hex(token)})
         .returning();
-      return row!;
+      return {b: row!, replaced};
     });
+    for (const r of replaced) this.disconnect(r.id);
     return {bridge: toBridge(b), install: this.installCommands(`'${this.kit.apiUrl.replace(/\/$/, '')}' '${token}'`)};
   }
 
@@ -57,6 +64,7 @@ export class BridgeService {
       .where(id ? and(eq(bridges.id, id), eq(bridges.userId, userId)) : eq(bridges.userId, userId))
       .returning({id: bridges.id});
     if (!gone.length) throw new NotFoundException(id ? 'Bridge not found' : 'No bridge installed');
+    for (const g of gone) this.disconnect(g.id);
   }
 
   async byToken(token: string): Promise<BridgeRecord | undefined> {
@@ -74,16 +82,22 @@ export class BridgeService {
       .where(eq(bridges.id, id));
   }
 
-  isOnline(b: Pick<BridgeRecord, 'lastSeenAt'>, now = Date.now()): boolean {
-    if (this.opts.alwaysOnline) return true;
+  /** Connected now, or seen within the online window (which rides out a brief reconnect). */
+  isOnline(b: Pick<BridgeRecord, 'id' | 'lastSeenAt'>, now = Date.now()): boolean {
+    if (this.opts.alwaysOnline || this.connected.has(b.id)) return true;
     return !!b.lastSeenAt && now - b.lastSeenAt.getTime() < (this.opts.onlineWindowMs ?? DEFAULT_ONLINE_MS);
+  }
+
+  /** Marks bridges as seen now. */
+  async touch(ids: string[]): Promise<void> {
+    if (ids.length) await this.db.update(bridges).set({lastSeenAt: new Date()}).where(inArray(bridges.id, ids));
   }
 
   agentVersion(): Promise<string> {
     return this.opts.agent.version();
   }
 
-  /** Sets `x-bridge-version` so the agent knows when to self-update. */
+  /** Sets `x-bridge-version` so an agent on the older HTTP sync knows when to self-update. */
   async stampAgentVersion(res: Response): Promise<void> {
     res.setHeader('x-bridge-version', await this.agentVersion());
   }

@@ -19,3 +19,26 @@ import {ApiKitModule, AuthModule, DatabaseModule, NotificationModule} from '@ex-
 })
 export class AppModule {}
 ```
+
+## Live updates
+
+Two separate WebSocket endpoints share the API's port:
+
+- **`/mqtt`: bridges.** `BridgeModule` runs an MQTT broker (bridge-kit's `createBridgeBroker`) that accepts only bridge tokens. Each bridge can reach only its own topics. Register what each channel means, and send to a bridge, with `BridgeBrokerService`:
+
+  ```ts
+  @Injectable()
+  class Sync implements OnModuleInit {
+    constructor(private broker: BridgeBrokerService) {}
+    onModuleInit() {
+      this.broker.handle('report', Report, (bridge, report) => this.record(bridge.userId, report)); // zod-checked
+      this.broker.onReady(bridge => this.broker.send(bridge.id, 'config', this.configFor(bridge.userId)));
+    }
+  }
+  ```
+
+  Deleting or replacing a bridge closes its connection. A connected bridge counts as online.
+
+- **`/ws`: browsers.** `RealtimeModule.forRoot()` pushes data-free "something changed" events to signed-in browsers: `realtime.notify(userId, {type: 'status'})`. The browser sends `{"token": "<jwt>"}` first, then only listens, and refetches over HTTP. Only `webUrl`'s origin is accepted, and the socket closes when the token expires (code 4402) or is refused (4401). With it loaded, notifications send `{type: 'notifications'}` on their own.
+
+Behind a reverse proxy, forward WebSocket upgrades for both paths.

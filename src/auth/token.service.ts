@@ -20,7 +20,12 @@ export class TokenService {
 
   /** Returns the user id, or throws. */
   async verify(token: string): Promise<string> {
+    return (await this.session(token)).userId;
+  }
+
+  /** Returns the user id and when the token expires, or throws. */
+  async session(token: string): Promise<{userId: string; expiresAt: number}> {
     const {payload} = await jwtVerify(token, this.secret, {algorithms: [ALG], requiredClaims: ['sub', 'iat', 'exp']});
-    return payload.sub!;
+    return {userId: payload.sub!, expiresAt: payload.exp! * 1000};
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "@ex-operato/api-kit",
-  "version": "0.1.0",
-  "description": "Reusable NestJS backend kit: Discord auth, JWT, notifications, bridges, Postgres migrations, bootstrap.",
+  "version": "0.2.0",
+  "description": "Reusable NestJS backend kit: Discord auth, JWT, notifications, bridges with a live MQTT link, browser realtime, Postgres migrations, bootstrap.",
   "keywords": [
     "nestjs",
     "nest",
@@ -52,7 +52,9 @@
     "prepublishOnly": "bun run typecheck && bun run build"
   },
   "dependencies": {
-    "jose": "^5.9.6"
+    "@ex-operato/bridge-kit": "^0.2.0",
+    "jose": "^5.9.6",
+    "ws": "^8.23.1"
   },
   "peerDependencies": {
     "@nestjs/common": "^11.0.0",
@@ -71,6 +73,7 @@
     "@nestjs/platform-express": "^11.0.0",
     "@types/bun": "^1.1.14",
     "@types/express": "^5.0.0",
+    "@types/ws": "^8.18.2",
     "drizzle-orm": "^0.38.3",
     "express": "^5",
     "postgres": "^3.4.5",

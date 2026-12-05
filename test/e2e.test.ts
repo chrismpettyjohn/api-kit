@@ -3,13 +3,16 @@ import {fileURLToPath} from 'node:url';
 import {pgTable, text, uuid} from 'drizzle-orm/pg-core';
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import postgres from 'postgres';
-import {Controller, HttpCode, Injectable, Module, Post, Res} from '@nestjs/common';
+import {z} from 'zod';
+import {createBridgeLink} from '@ex-operato/bridge-kit';
+import {Controller, HttpCode, Injectable, Module, Post, Res, type OnModuleInit} from '@nestjs/common';
 import type {Response} from 'express';
 import type {NestExpressApplication} from '@nestjs/platform-express';
 import {
   ApiKitModule,
   AuthModule,
   BridgeAuth,
+  BridgeBrokerService,
   BridgeModule,
   BridgeService,
   CurrentBridge,
@@ -17,6 +20,9 @@ import {
   Migrator,
   NotificationModule,
   NotificationService,
+  REALTIME_CLOSE,
+  RealtimeModule,
+  RealtimeService,
   SecretBox,
   TokenService,
   createApi,
@@ -77,6 +83,18 @@ class SyncController {
   }
 }
 
+const bridgeMessages: {bridgeId: string; payload: unknown}[] = [];
+const readyBridges: string[] = [];
+
+@Injectable()
+class LiveBridge implements OnModuleInit {
+  constructor(private broker: BridgeBrokerService) {}
+  onModuleInit() {
+    this.broker.handle('state', z.object({n: z.number()}), (bridge, payload) => void bridgeMessages.push({bridgeId: bridge.id, payload}));
+    this.broker.onReady(bridge => void readyBridges.push(bridge.id));
+  }
+}
+
 @Module({
   imports: [
     ApiKitModule.forRoot({
@@ -96,8 +114,10 @@ class SyncController {
       agentFile: 'agent.ts',
       install: {url: 'https://example.test/install'},
     }),
+    RealtimeModule.forRoot(),
   ],
   controllers: [SyncController],
+  providers: [LiveBridge],
 })
 class AppModule {}
 
@@ -117,6 +137,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 let app: NestExpressApplication;
 const sql = postgres(DATABASE_URL, {max: 1, onnotice: () => {}});
 let base: string;
+
+const until = async (check: () => boolean, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await Bun.sleep(10);
+  }
+};
 
 const sh = (...cmd: string[]) => Bun.spawnSync(cmd, {stdout: 'pipe', stderr: 'pipe'});
 const api = (path: string, init: RequestInit & {token?: string} = {}) =>
@@ -267,6 +295,98 @@ describe('auth', () => {
 
       expect((await api(`/bridges/${created.bridge.id}`, {method: 'DELETE', token})).status).toBe(200);
       expect((await api(`/bridges/${created.bridge.id}`, {method: 'DELETE', token})).status).toBe(404);
+    });
+
+    test('live link: connect, publish, send, revoke', async () => {
+      const created = (await (await api('/bridges', {method: 'POST', token})).json()) as {bridge: {id: string}; install: {unix: string}};
+      const bridgeToken = created.install.unix.match(/'([^']+)'$/)![1]!;
+      const id = created.bridge.id;
+      let version: string | null = null;
+      const link = createBridgeLink({
+        url: `${base.replace(/^http/, 'ws')}/mqtt`,
+        token: bridgeToken,
+        hello: {hostname: 'box', version: 9},
+        log: () => {},
+        onBridgeVersion: v => (version = v),
+      });
+      try {
+        await until(() => link.connected && readyBridges.includes(id) && version !== null);
+        expect(version as string | null).toMatch(/^[0-9a-f]{12}$/);
+        const listed = (await (await api('/bridges', {token})).json()) as {id: string; hostname: string; version: number; online: boolean}[];
+        expect(listed.find(b => b.id === id)).toMatchObject({hostname: 'box', version: 9, online: true});
+
+        expect(await link.publish('state', {n: 1})).toBe(true);
+        expect(bridgeMessages.at(-1)).toEqual({bridgeId: id, payload: {n: 1}});
+        expect(await link.publish('state', {n: 'bad'})).toBe(true);
+        expect(await link.publish('nope', {})).toBe(true);
+        expect(bridgeMessages).toHaveLength(1);
+
+        const got: unknown[] = [];
+        link.on('config', p => void got.push(p));
+        expect(await app.get(BridgeBrokerService).send(id, 'config', {a: 1})).toBe(true);
+        await until(() => got.length === 1);
+        expect(got).toEqual([{a: 1}]);
+
+        expect((await api(`/bridges/${id}`, {method: 'DELETE', token})).status).toBe(200);
+        await until(() => !link.connected && !app.get(BridgeBrokerService).isConnected(id));
+        await until(() => link.tokenRejected, 10_000);
+      } finally {
+        await link.close();
+      }
+    }, 15_000);
+  });
+
+  describe('realtime', () => {
+    const wsUrl = () => `${base.replace(/^http/, 'ws')}/ws`;
+    const open = (origin = 'http://web.test') => new WebSocket(wsUrl(), {headers: {origin}} as never);
+    const events = (ws: WebSocket) => {
+      const list: Record<string, unknown>[] = [];
+      ws.addEventListener('message', e => list.push(JSON.parse(String(e.data))));
+      return list;
+    };
+    const closed = (ws: WebSocket) => new Promise<number>(r => ws.addEventListener('close', e => r(e.code)));
+
+    test('refuses other origins', async () => {
+      const ws = open('http://evil.test');
+      expect(await closed(ws)).not.toBe(1000);
+      expect(app.get(RealtimeService).socketCount).toBe(0);
+    });
+
+    test('refuses a bad token', async () => {
+      const ws = open();
+      ws.addEventListener('open', () => ws.send(JSON.stringify({token: 'nope'})));
+      expect(await closed(ws)).toBe(REALTIME_CLOSE.unauthorized);
+    });
+
+    test('pings the user when notifications change, and nobody else', async () => {
+      const userId = await app.get(TokenService).verify(token);
+      const other = await app.get(TokenService).issue(crypto.randomUUID());
+      const mine = open();
+      const theirs = open();
+      const got = events(mine);
+      const gotOther = events(theirs);
+      mine.addEventListener('open', () => mine.send(JSON.stringify({token})));
+      theirs.addEventListener('open', () => theirs.send(JSON.stringify({token: other})));
+      await until(() => got.length === 1 && gotOther.length === 1);
+      expect(got).toEqual([{type: 'ready'}]);
+
+      await app.get(NotificationService).notify(userId, {title: 'Live', body: 'x'});
+      await until(() => got.length === 2);
+      expect(got[1]).toEqual({type: 'notifications'});
+      await Bun.sleep(50);
+      expect(gotOther).toHaveLength(1);
+
+      app.get(RealtimeService).notify([userId], {type: 'status', homeId: 'h1'});
+      await until(() => got.length === 3);
+      expect(got[2]).toEqual({type: 'status', homeId: 'h1'});
+      mine.close();
+      theirs.close();
+      await until(() => app.get(RealtimeService).socketCount === 0);
+    });
+
+    test('unknown upgrade paths are refused', async () => {
+      const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/nope`);
+      expect(await closed(ws)).not.toBe(1000);
     });
   });
 });

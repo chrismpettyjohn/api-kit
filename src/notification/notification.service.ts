@@ -2,7 +2,8 @@ import {DB, type KitDb} from '../db/database.module.js';
 import {errorMessage} from '../contracts/error.js';
 import {notificationDeliveries, notifications} from '../db/schema.js';
 import {and, count, desc, eq, inArray, isNull, sql} from 'drizzle-orm';
-import {Inject, Injectable, Logger, NotFoundException} from '@nestjs/common';
+import {RealtimeService} from '../realtime/realtime.service.js';
+import {Inject, Injectable, Logger, NotFoundException, Optional} from '@nestjs/common';
 import {NOTIFICATION_PROVIDERS, type NotificationProvider} from './notification.provider.js';
 import type {AppNotification, NotificationInbox, UnreadCount, UserNotification} from '../contracts/notification.js';
 
@@ -38,6 +39,7 @@ export class NotificationService {
   constructor(
     @Inject(DB) private db: KitDb,
     @Inject(NOTIFICATION_PROVIDERS) private providers: NotificationProvider[],
+    @Optional() private realtime?: RealtimeService,
   ) {
     this.byName = new Map(providers.map(p => [p.name, p]));
   }
@@ -49,6 +51,7 @@ export class NotificationService {
       .values({userId, title: input.title, body: input.body, url: input.url ?? null})
       .returning(cols);
     const notification = toNotification(row!);
+    this.changed(userId);
     await Promise.all(this.providers.map(p => this.deliver(p, userId, notification)));
     return notification;
   }
@@ -73,12 +76,18 @@ export class NotificationService {
       .where(and(ownedBy(userId), eq(notifications.id, id)))
       .returning({id: notifications.id});
     if (!found) throw new NotFoundException('Notification not found');
+    this.changed(userId);
     void this.retract([id]);
   }
 
   async markAllRead(userId: string): Promise<void> {
     const read = await this.db.update(notifications).set({readAt: new Date()}).where(unreadFor(userId)).returning({id: notifications.id});
+    if (read.length) this.changed(userId);
     void this.retract(read.map(r => r.id));
+  }
+
+  private changed(userId: string) {
+    this.realtime?.notify(userId, {type: 'notifications'});
   }
 
   private async deliver(provider: NotificationProvider, userId: string, n: UserNotification) {
