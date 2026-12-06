@@ -266,6 +266,20 @@ describe('auth', () => {
       expect(delivered.at(-1)!.title).toBe('TestApp');
     });
 
+    test('DISABLE_NOTIFICATIONS keeps the inbox but skips delivery', async () => {
+      const userId = await app.get(TokenService).verify(token);
+      const before = delivered.length;
+      process.env.DISABLE_NOTIFICATIONS = 'true';
+      try {
+        await app.get(NotificationService).notify(userId, {title: 'Quiet', body: 'q'});
+      } finally {
+        delete process.env.DISABLE_NOTIFICATIONS;
+      }
+      expect(delivered.length).toBe(before);
+      const inbox = (await (await api('/notifications', {token})).json()) as {items: {title: string}[]};
+      expect(inbox.items[0]!.title).toBe('Quiet');
+    });
+
     test('discord DM settings when bot disabled', async () => {
       const s = await (await api('/notifications/discord', {token})).json();
       expect(s).toEqual({available: false, enabled: true, needsSignIn: false, blocked: false});

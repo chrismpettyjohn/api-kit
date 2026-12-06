@@ -20,6 +20,10 @@ import {ApiKitModule, AuthModule, DatabaseModule, NotificationModule} from '@ex-
 export class AppModule {}
 ```
 
+## Notifications
+
+`NotificationService.notify(userId, ...)` stores the notification in the user's inbox, then delivers it through every provider (Discord DM by default). Set `DISABLE_NOTIFICATIONS=true` to skip delivery, e.g. when running locally: notifications still land in the inbox.
+
 ## Live updates
 
 Two separate WebSocket endpoints share the API's port:

@@ -28,6 +28,9 @@ const toNotification = (r: Row): UserNotification => ({
   createdAt: r.createdAt.toISOString(),
 });
 
+/** `DISABLE_NOTIFICATIONS=true` keeps notifications in the inbox but skips every delivery provider (e.g. Discord DMs). */
+const deliveryDisabled = () => process.env.DISABLE_NOTIFICATIONS === 'true';
+
 const ownedBy = (userId: string) => eq(notifications.userId, userId);
 const unreadFor = (userId: string) => and(ownedBy(userId), isNull(notifications.readAt));
 
@@ -42,9 +45,10 @@ export class NotificationService {
     @Optional() private realtime?: RealtimeService,
   ) {
     this.byName = new Map(providers.map(p => [p.name, p]));
+    if (deliveryDisabled()) this.log.warn('DISABLE_NOTIFICATIONS=true: notifications go to the inbox only');
   }
 
-  /** Stores the notification in the inbox, then fans out to every provider. Provider failures are logged, never thrown. */
+  /** Stores the notification in the inbox, then fans out to every provider unless `DISABLE_NOTIFICATIONS=true`. Provider failures are logged, never thrown. */
   async notify(userId: string, input: AppNotification): Promise<UserNotification> {
     const [row] = await this.db
       .insert(notifications)
@@ -52,6 +56,7 @@ export class NotificationService {
       .returning(cols);
     const notification = toNotification(row!);
     this.changed(userId);
+    if (deliveryDisabled()) return notification;
     await Promise.all(this.providers.map(p => this.deliver(p, userId, notification)));
     return notification;
   }
