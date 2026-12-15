@@ -3,7 +3,7 @@ import type {IncomingMessage} from 'node:http';
 import {UpgradeRouter} from '../common/upgrade.js';
 import {TokenService} from '../auth/token.service.js';
 import {API_KIT_OPTIONS, type ApiKitOptions} from '../core/options.js';
-import {REALTIME_PATH, type RealtimeEvent} from '../contracts/realtime.js';
+import {REALTIME_CLOSE, REALTIME_PATH, type RealtimeEvent} from '../contracts/realtime.js';
 import {Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown} from '@nestjs/common';
 
 export const REALTIME_OPTIONS = Symbol('REALTIME_OPTIONS');
@@ -20,7 +20,6 @@ const PING_MS = 30_000;
 const MAX_MESSAGE_BYTES = 4096;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 /** Close codes the browser can act on. */
-export const REALTIME_CLOSE = {unauthorized: 4401, replaced: 4000, expired: 4402} as const;
 
 interface Socket {
   ws: WebSocket;

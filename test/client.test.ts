@@ -1,0 +1,201 @@
+import {afterEach, beforeEach, describe, expect, test} from 'bun:test';
+import {ApiError, badgeText, createClient} from '../src/client/index.js';
+import {REALTIME_CLOSE, type RealtimeEvent} from '../src/contracts/index.js';
+
+const API = 'https://api.test';
+const store = new Map<string, string>();
+const calls: {url: string; init?: RequestInit}[] = [];
+let routes: Record<string, (init?: RequestInit) => Response> = {};
+const sockets: FakeSocket[] = [];
+const assigned: string[] = [];
+
+class FakeSocket {
+  sent: string[] = [];
+  onopen?: () => void;
+  onmessage?: (e: {data: string}) => void;
+  onclose?: (e: {code: number}) => void;
+  closed = false;
+  constructor(readonly url: string) {
+    sockets.push(this);
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(e: RealtimeEvent) {
+    this.onmessage?.({data: JSON.stringify(e)});
+  }
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+const tick = () => new Promise(r => setTimeout(r, 0));
+const me = {id: 'u1', username: 'a', email: 'a@x', displayName: 'A', avatarUrl: null, discordAppInstalled: true};
+
+const g = globalThis as Record<string, unknown>;
+const saved = {fetch: g.fetch, WebSocket: g.WebSocket, localStorage: g.localStorage, location: g.location};
+
+beforeEach(() => {
+  store.clear();
+  calls.length = sockets.length = assigned.length = 0;
+  routes = {'GET /auth/me': () => json(me), 'GET /notifications/unread': () => json({count: 3})};
+  g.localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  g.fetch = async (url: string, init?: RequestInit) => {
+    calls.push({url, init});
+    const path = url.slice(API.length).split('?')[0];
+    const route = routes[`${init?.method ?? 'GET'} ${path}`];
+    return route ? route(init) : json({message: 'Not here'}, 404);
+  };
+  g.WebSocket = FakeSocket;
+  g.location = {assign: (u: string) => void assigned.push(u)};
+});
+
+afterEach(() => Object.assign(g, saved));
+
+describe('api', () => {
+  test('sends the token and JSON body, reads the stored token by prefix', async () => {
+    store.set('app.token', 't1');
+    routes['POST /things'] = init => json({echo: JSON.parse(String(init?.body))});
+    const c = createClient({apiUrl: `${API}/`, storagePrefix: 'app'});
+    expect(await c.api('/things', {body: {a: 1}})).toEqual({echo: {a: 1}});
+    const call = calls.find(c => c.url === `${API}/things`)!;
+    expect(call.init?.method).toBe('POST');
+    expect((call.init?.headers as Record<string, string>).Authorization).toBe('Bearer t1');
+  });
+
+  test('loads me on start and on sign-in', async () => {
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    expect(c.useAuth.getState()).toEqual({token: null, me: undefined});
+    c.setToken('t2');
+    expect(store.get('app.token')).toBe('t2');
+    await tick();
+    expect(c.useAuth.getState().me).toEqual(me);
+  });
+
+  test('error messages, and a 401 signs out', async () => {
+    store.set('app.token', 't1');
+    routes['GET /bad'] = () => json({message: {fieldErrors: {name: ['Required']}}}, 400);
+    routes['GET /gone'] = () => json({}, 401);
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    const bad = (await c.api('/bad').catch(e => e)) as ApiError;
+    expect(bad).toBeInstanceOf(ApiError);
+    expect(bad.status).toBe(400);
+    expect(bad.message).toBe('{"name":["Required"]}');
+    expect(((await c.api('/missing').catch(e => e)) as ApiError).message).toBe('Not here');
+    await c.api('/gone').catch(() => {});
+    expect(c.token()).toBeNull();
+    expect(store.has('app.token')).toBe(false);
+  });
+});
+
+describe('realtime', () => {
+  test('connects with the token, dispatches, ready reaches everyone, follows sign-out', async () => {
+    store.set('app.token', 't1');
+    const c = createClient({apiUrl: 'http://api.test', storagePrefix: 'app'});
+    c.startRealtime();
+    c.startRealtime();
+    expect(sockets.map(s => s.url)).toEqual(['ws://api.test/ws']);
+    await tick();
+    expect(sockets[0].sent).toEqual([JSON.stringify({token: 't1'})]);
+
+    const seen: string[] = [];
+    const off = c.onRealtime('status', e => void seen.push(`status:${e.type}`));
+    c.onRealtime('other', e => void seen.push(`other:${e.type}`));
+    sockets[0].emit({type: 'status'});
+    sockets[0].emit({type: 'ready'});
+    off();
+    sockets[0].emit({type: 'status'});
+    expect(seen).toEqual(['status:status', 'status:ready', 'other:ready']);
+
+    c.logout();
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets).toHaveLength(1);
+  });
+
+  test('does not reconnect after the token is refused or expires', async () => {
+    store.set('app.token', 't1');
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    c.startRealtime();
+    sockets[0].onclose?.({code: REALTIME_CLOSE.expired});
+    await new Promise(r => setTimeout(r, 1_100));
+    expect(sockets).toHaveLength(1);
+  });
+
+  test('nextRealtime resolves on a match or ready, and times out', async () => {
+    store.set('app.token', 't1');
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    c.startRealtime();
+    const hit = c.nextRealtime('command', e => e.id === 'c1', 10_000);
+    sockets[0].emit({type: 'command', id: 'c0'});
+    sockets[0].emit({type: 'command', id: 'c1'});
+    await hit;
+    const start = Date.now();
+    await c.nextRealtime('command', () => false, 20);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(15);
+  });
+});
+
+describe('sign-in', () => {
+  test('round trip: state is checked once and the token is stored', async () => {
+    routes['GET /auth/discord/url'] = () => json({url: 'https://discord.test/oauth'});
+    routes['POST /auth/discord'] = () => json({token: 't9', user: me});
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    void c.startSignIn();
+    await tick();
+    const state = store.get('app.oauthState')!;
+    expect(state).toMatch(/^[0-9a-f]{32}$/);
+    expect(calls.at(-1)!.url).toBe(`${API}/auth/discord/url?state=${state}`);
+    expect(assigned).toEqual(['https://discord.test/oauth']);
+
+    const r = await c.finishSignIn(new URLSearchParams({code: 'abc', state}));
+    expect(r.token).toBe('t9');
+    expect(c.token()).toBe('t9');
+    expect(store.has('app.oauthState')).toBe(false);
+    await expect(c.finishSignIn(new URLSearchParams({code: 'abc', state}))).rejects.toThrow('Sign-in expired. Please try again.');
+  });
+
+  test('cancelled and failed redirects', async () => {
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    await expect(c.finishSignIn(new URLSearchParams({error: 'access_denied'}))).rejects.toThrow('Discord sign-in was cancelled.');
+    await expect(c.finishSignIn(new URLSearchParams({error: 'server_error'}))).rejects.toThrow('Discord sign-in failed.');
+  });
+
+  test('reconnectDiscord waits out its cooldown', async () => {
+    routes['GET /auth/discord/url'] = () => json({url: 'https://discord.test/oauth'});
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    c.reconnectDiscord();
+    c.reconnectDiscord();
+    await tick();
+    expect(assigned).toHaveLength(1);
+  });
+});
+
+describe('notifications', () => {
+  test('unread follows sign-in and realtime pings', async () => {
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    c.start();
+    await tick();
+    expect(c.useUnread.getState().count).toBeUndefined();
+    c.setToken('t1');
+    await tick();
+    expect(c.useUnread.getState().count).toBe(3);
+    routes['GET /notifications/unread'] = () => json({count: 5});
+    sockets[0].emit({type: 'notifications'});
+    await tick();
+    expect(c.useUnread.getState().count).toBe(5);
+    c.logout();
+    await tick();
+    expect(c.useUnread.getState().count).toBeUndefined();
+  });
+
+  test('badge text caps at 99+', () => {
+    expect(badgeText(7)).toBe('7');
+    expect(badgeText(120)).toBe('99+');
+  });
+});
