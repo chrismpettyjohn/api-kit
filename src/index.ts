@@ -17,20 +17,19 @@ export * from './db/migrator.js';
 export * from './db/kit-tables.js';
 export * from './db/database.module.js';
 
-export * from './discord/discord.api.js';
-export * from './discord/discord-bot.service.js';
-export * from './discord/discord-oauth.service.js';
+export * from './email/mail.service.js';
 
 export * from './auth/auth.hooks.js';
 export * from './auth/auth.guard.js';
 export * from './auth/auth.module.js';
 export * from './auth/auth.service.js';
 export * from './auth/token.service.js';
+export * from './auth/password.util.js';
 export * from './auth/auth.decorators.js';
 
 export * from './notification/notification.module.js';
 export * from './notification/notification.service.js';
-export * from './notification/discord-dm.provider.js';
+export * from './notification/web-push.provider.js';
 export * from './notification/notification.provider.js';
 
 export * from './bridge/agent-source.js';

@@ -3,24 +3,20 @@ import type {AppNotification} from '../contracts/notification.js';
 
 export interface SignedInUser {
   id: string;
-  discordId: string | null;
-  username: string | null;
   email: string;
   displayName: string;
-  avatar: string | null;
-  discordAppInstalled: boolean;
 }
 
 /** App-specific reactions to sign-in. Register with `AuthModule.forRoot({hooks: MyHooks})`. */
 export interface AuthHooks {
   /** Runs inside the sign-up transaction, e.g. to create a default workspace. */
   onUserCreated?(user: SignedInUser, tx: KitTx): Promise<void>;
-  /** Runs after commit on every successful sign-in. */
-  onSignIn?(user: SignedInUser, event: {created: boolean; appNewlyInstalled: boolean}): Promise<void>;
+  /** Runs after commit on every successful sign-in, including registration and password reset. */
+  onSignIn?(user: SignedInUser, event: {created: boolean}): Promise<void>;
 }
 
 export interface AuthModuleOptions {
-  /** Sent when a user installs the Discord app for the first time (i.e. becomes DM-able). */
+  /** Sent to each new user right after registration. */
   welcome?: AppNotification;
 }
 

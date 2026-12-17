@@ -18,6 +18,11 @@ import {
   CurrentBridge,
   DatabaseModule,
   Migrator,
+  migrateKitToV1,
+  revertKitFromV1,
+  createKitTables,
+  hashPassword,
+  verifyPassword,
   NotificationModule,
   NotificationService,
   REALTIME_CLOSE,
@@ -32,6 +37,7 @@ import {
   type BridgeRecord,
   type KitTx,
   type NotificationProvider,
+  type PushSender,
   type SignedInUser,
   type UserNotification,
 } from '../src/index.js';
@@ -46,6 +52,18 @@ const MIGRATIONS = fileURLToPath(new URL('./fixtures/migrations', import.meta.ur
 const users = pgTable('users', {...userColumns(), extra: text('extra')});
 const homes = pgTable('homes', {id: uuid('id').primaryKey().defaultRandom(), ownerId: uuid('owner_id').notNull(), name: text('name').notNull()});
 const schema = {users, homes};
+
+const pushed: {endpoint: string; payload: Record<string, unknown>; urgency?: string}[] = [];
+/** Endpoints the fake push service answers with this status. */
+const pushStatus = new Map<string, number>();
+const pushSender: PushSender = {
+  async sendNotification(sub, payload, opts) {
+    const status = pushStatus.get(sub.endpoint);
+    if (status) throw Object.assign(new Error(`status ${status}`), {statusCode: status});
+    pushed.push({endpoint: sub.endpoint, payload: JSON.parse(payload), urgency: opts.urgency});
+    return {statusCode: 201};
+  },
+};
 
 const delivered: UserNotification[] = [];
 const retracted: string[] = [];
@@ -103,10 +121,11 @@ class LiveBridge implements OnModuleInit {
       webUrl: 'http://web.test',
       jwtSecret: 'test-secret-test-secret',
       encryptionKey: 'test-encryption-key',
-      discord: {clientId: 'cid', clientSecret: 'csecret', botSecret: undefined},
+      email: {address: 'no-reply@test.dev', resendApiKey: 're_test'},
+      webPush: {publicKey: 'BPub', privateKey: 'priv'},
     }),
     DatabaseModule.forRoot({url: DATABASE_URL, schema, migrator: new Migrator({databaseUrl: DATABASE_URL, dir: MIGRATIONS, lockId: 1})}),
-    NotificationModule.forRoot({providers: [MemoryProvider]}),
+    NotificationModule.forRoot({providers: [MemoryProvider], pushSender}),
     AuthModule.forRoot({hooks: Hooks, welcome: {title: 'Welcome', body: 'hi', url: '/'}}),
     BridgeModule.forRoot({
       mode: 'multiple',
@@ -121,16 +140,20 @@ class LiveBridge implements OnModuleInit {
 })
 class AppModule {}
 
-// --- Discord stub -------------------------------------------------------------------------
+// --- Resend stub --------------------------------------------------------------------------
 
-let discordUser = {id: 'd1', username: 'alice', global_name: 'Alice', avatar: 'av', email: 'Alice@Example.com', verified: true};
+const emails: {to: string[]; subject: string; text: string}[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(input);
-  if (url.endsWith('/oauth2/token')) return Response.json({access_token: 'at', scope: 'identify email applications.commands'});
-  if (url.endsWith('/users/@me')) return Response.json(discordUser);
+  if (String(input) === 'https://api.resend.com/emails') {
+    emails.push(JSON.parse(String(init!.body)));
+    return Response.json({id: 'em_1'});
+  }
   return realFetch(input, init);
 }) as typeof fetch;
+
+const resetLink = () => emails.at(-1)!.text.match(/https?:\/\/\S+reset-password\?token=\S+/)![0];
+const resetToken = () => new URL(resetLink()).searchParams.get('token')!;
 
 // --- harness ------------------------------------------------------------------------------
 
@@ -185,38 +208,30 @@ describe('bootstrap', () => {
 describe('auth', () => {
   let token: string;
 
-  test('discord url is public and carries client id + redirect', async () => {
-    const r = await api('/auth/discord/url?state=abcdefghijklmnop1234');
-    expect(r.status).toBe(200);
-    const {url} = (await r.json()) as {url: string};
-    expect(url).toContain('client_id=cid');
-    expect(url).toContain(encodeURIComponent('http://web.test/auth/callback'));
-  });
-
-  test('rejects bad query', async () => {
-    expect((await api('/auth/discord/url?state=x')).status).toBe(400);
-  });
+  const json = (body: unknown) => ({method: 'POST', body: JSON.stringify(body)});
+  const alice = {email: 'Alice@Example.com', displayName: 'Alice', password: 'correct horse battery'};
 
   test('guard rejects missing / bad token', async () => {
     expect((await api('/auth/me')).status).toBe(401);
     expect((await api('/auth/me', {token: 'nope'})).status).toBe(401);
   });
 
-  test('discord login creates user, runs hook, sends welcome once', async () => {
-    const r = await api('/auth/discord', {method: 'POST', body: JSON.stringify({code: 'c'})});
-    expect(r.status).toBe(201);
-    const body = (await r.json()) as {token: string; user: {email: string; displayName: string; discordAppInstalled: boolean; avatarUrl: string}};
-    token = body.token;
-    expect(body.user.email).toBe('alice@example.com');
-    expect(body.user.discordAppInstalled).toBe(true);
-    expect(body.user.avatarUrl).toContain('/avatars/d1/av.png');
+  test('register validates input', async () => {
+    expect((await api('/auth/register', json({...alice, password: 'short'}))).status).toBe(400);
+    expect((await api('/auth/register', json({...alice, email: 'nope'}))).status).toBe(400);
+  });
 
+  test('register creates user, runs hook, sends welcome', async () => {
+    const r = await api('/auth/register', json(alice));
+    expect(r.status).toBe(201);
+    const body = (await r.json()) as {token: string; user: Record<string, unknown>};
+    token = body.token;
+    expect(body.user).toMatchObject({email: 'alice@example.com', displayName: 'Alice', hasPassword: true});
     await Bun.sleep(50);
     expect(delivered.map(d => d.title)).toEqual(['Welcome']);
-
-    await api('/auth/discord', {method: 'POST', body: JSON.stringify({code: 'c'})});
-    await Bun.sleep(50);
-    expect(delivered.length).toBe(1);
+    const [row] = await sql<{password_hash: string}[]>`select password_hash from users`;
+    expect(row!.password_hash).toStartWith('scrypt$');
+    expect(row!.password_hash).not.toContain(alice.password);
   });
 
   test('hook ran inside sign-up', async () => {
@@ -224,23 +239,69 @@ describe('auth', () => {
     expect(rows.map(r => r.name)).toEqual(["Alice's Collection"]);
   });
 
+  test('same email again is a 409, whatever its case', async () => {
+    expect((await api('/auth/register', json({...alice, email: 'ALICE@example.com'}))).status).toBe(409);
+  });
+
+  test('login, and one generic 401 for every failure', async () => {
+    const ok = await api('/auth/login', json({email: 'alice@EXAMPLE.com', password: alice.password}));
+    expect(ok.status).toBe(200);
+    const wrong = await api('/auth/login', json({email: alice.email, password: 'wrong password!!'}));
+    const nobody = await api('/auth/login', json({email: 'nobody@example.com', password: 'wrong password!!'}));
+    expect(wrong.status).toBe(401);
+    expect(nobody.status).toBe(401);
+    expect(await wrong.text()).toBe(await nobody.text());
+  });
+
+  test('a user with no password (moved from 0.x) gets the same 401, then sets one by email', async () => {
+    await sql`insert into users (email, display_name) values ('bob@example.com', 'Bob')`;
+    expect((await api('/auth/login', json({email: 'bob@example.com', password: 'anything at all'}))).status).toBe(401);
+
+    expect((await api('/auth/password/forgot', json({email: 'nobody@example.com'}))).status).toBe(204);
+    expect(emails).toHaveLength(0);
+    expect((await api('/auth/password/forgot', json({email: 'Bob@example.com'}))).status).toBe(204);
+    expect(emails).toHaveLength(1);
+    expect(emails[0]!.to).toEqual(['bob@example.com']);
+    expect(resetLink()).toStartWith('http://web.test/reset-password?token=');
+
+    const r = await api('/auth/password/reset', json({token: resetToken(), password: 'bobs new password'}));
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as {user: {hasPassword: boolean}}).user.hasPassword).toBe(true);
+    expect((await api('/auth/password/reset', json({token: resetToken(), password: 'bobs other password'}))).status).toBe(400);
+    expect((await api('/auth/login', json({email: 'bob@example.com', password: 'bobs new password'}))).status).toBe(200);
+  });
+
+  test('an expired reset link is refused', async () => {
+    await api('/auth/password/forgot', json({email: 'bob@example.com'}));
+    await sql`update password_tokens set expires_at = now() - interval '1 minute'`;
+    expect((await api('/auth/password/reset', json({token: resetToken(), password: 'bobs third password'}))).status).toBe(400);
+  });
+
+  test('changing the password signs out other sessions', async () => {
+    const other = ((await (await api('/auth/login', json(alice))).json()) as {token: string}).token;
+    await Bun.sleep(1100);
+    expect((await api('/auth/password/change', {...json({current: 'not my password', password: 'a brand new password'}), token})).status).toBe(400);
+    const r = await api('/auth/password/change', {...json({current: alice.password, password: 'a brand new password'}), token});
+    expect(r.status).toBe(200);
+    const fresh = ((await r.json()) as {token: string}).token;
+    expect((await api('/auth/me', {token: other})).status).toBe(401);
+    expect((await api('/auth/me', {token})).status).toBe(401);
+    expect((await api('/auth/me', {token: fresh})).status).toBe(200);
+    token = fresh;
+    alice.password = 'a brand new password';
+  });
+
   test('me', async () => {
     const r = await api('/auth/me', {token});
     expect(r.status).toBe(200);
-    expect(((await r.json()) as {displayName: string}).displayName).toBe('Alice');
+    expect(await r.json()).toMatchObject({email: 'alice@example.com', displayName: 'Alice', hasPassword: true});
   });
 
-  test('email owned by another discord account is a 409', async () => {
-    discordUser = {...discordUser, id: 'd2'};
-    const r = await api('/auth/discord', {method: 'POST', body: JSON.stringify({code: 'c'})});
-    expect(r.status).toBe(409);
-    discordUser = {...discordUser, id: 'd1'};
-  });
-
-  test('unverified email is a 403', async () => {
-    discordUser = {...discordUser, verified: false};
-    expect((await api('/auth/discord', {method: 'POST', body: JSON.stringify({code: 'c'})})).status).toBe(403);
-    discordUser = {...discordUser, verified: true};
+  test('login is rate limited', async () => {
+    const tries = [];
+    for (let i = 0; i < 11; i++) tries.push((await api('/auth/login', json({email: 'carol@example.com', password: 'wrong password!!'}))).status);
+    expect(tries.slice(0, 10).every(s => s === 401)).toBe(true);
+    expect(tries[10]).toBe(429);
   });
 
   describe('notifications', () => {
@@ -280,10 +341,29 @@ describe('auth', () => {
       expect(inbox.items[0]!.title).toBe('Quiet');
     });
 
-    test('discord DM settings when bot disabled', async () => {
-      const s = await (await api('/notifications/discord', {token})).json();
-      expect(s).toEqual({available: false, enabled: true, needsSignIn: false, blocked: false});
-      expect((await api('/notifications/discord', {method: 'POST', token})).status).toBe(400);
+    test('push: settings, subscribe, deliver, drop gone endpoints, unsubscribe', async () => {
+      expect(await (await api('/notifications/push', {token})).json()).toEqual({available: true, publicKey: 'BPub'});
+      const sub = (endpoint: string) => ({endpoint, keys: {p256dh: 'p', auth: 'a'}, userAgent: 'test'});
+      const put = (body: unknown) => api('/notifications/push/subscription', {method: 'PUT', body: JSON.stringify(body), token});
+      expect((await put(sub('http://insecure.test/x'))).status).toBe(400);
+      expect((await put(sub('https://push.test/phone'))).status).toBe(204);
+      expect((await put(sub('https://push.test/phone'))).status).toBe(204);
+      expect((await put(sub('https://push.test/old-laptop'))).status).toBe(204);
+      pushStatus.set('https://push.test/old-laptop', 410);
+
+      const userId = await app.get(TokenService).verify(token);
+      pushed.length = 0;
+      await app.get(NotificationService).notify(userId, {title: 'Door', body: 'Front door opened', url: '/history'});
+      expect(pushed).toHaveLength(1);
+      expect(pushed[0]).toMatchObject({endpoint: 'https://push.test/phone', urgency: 'high', payload: {title: 'Door', body: 'Front door opened', url: '/history'}});
+      expect(pushed[0]!.payload.unread).toBeGreaterThan(0);
+      const rows = await sql<{endpoint: string; last_success_at: Date | null}[]>`select endpoint, last_success_at from push_subscriptions`;
+      expect(rows.map(r => r.endpoint)).toEqual(['https://push.test/phone']);
+      expect(rows[0]!.last_success_at).not.toBeNull();
+
+      const del = await api('/notifications/push/subscription', {method: 'DELETE', body: JSON.stringify({endpoint: 'https://push.test/phone'}), token});
+      expect(del.status).toBe(204);
+      expect(await sql`select 1 from push_subscriptions`).toHaveLength(0);
     });
   });
 
@@ -366,6 +446,13 @@ describe('auth', () => {
       expect(app.get(RealtimeService).socketCount).toBe(0);
     });
 
+    test('refuses a token for a user that no longer exists', async () => {
+      const ws = open();
+      const ghost = await app.get(TokenService).issue(crypto.randomUUID());
+      ws.addEventListener('open', () => ws.send(JSON.stringify({token: ghost})));
+      expect(await closed(ws)).toBe(REALTIME_CLOSE.unauthorized);
+    });
+
     test('refuses a bad token', async () => {
       const ws = open();
       ws.addEventListener('open', () => ws.send(JSON.stringify({token: 'nope'})));
@@ -374,7 +461,8 @@ describe('auth', () => {
 
     test('pings the user when notifications change, and nobody else', async () => {
       const userId = await app.get(TokenService).verify(token);
-      const other = await app.get(TokenService).issue(crypto.randomUUID());
+      const [stranger] = await sql<{id: string}[]>`insert into users (email, display_name) values ('erin@example.com', 'Erin') returning id`;
+      const other = await app.get(TokenService).issue(stranger!.id);
       const mine = open();
       const theirs = open();
       const got = events(mine);
@@ -406,6 +494,44 @@ describe('auth', () => {
 });
 
 describe('utilities', () => {
+  test('password hashes verify and differ per call', async () => {
+    const a = await hashPassword('hunter2 hunter2');
+    expect(a).not.toBe(await hashPassword('hunter2 hunter2'));
+    expect(await verifyPassword('hunter2 hunter2', a)).toBe(true);
+    expect(await verifyPassword('hunter3 hunter3', a)).toBe(false);
+    expect(await verifyPassword('x', 'garbage')).toBe(false);
+  });
+
+  test('migrateKitToV1 moves a 0.x database over, and reverts', async () => {
+    const admin = postgres(DATABASE_URL, {max: 1, onnotice: () => {}});
+    await admin.unsafe('CREATE DATABASE kit_old');
+    await admin.end();
+    const old = postgres(DATABASE_URL.replace(/\/kit$/, '/kit_old'), {max: 1, onnotice: () => {}});
+    try {
+      await old.begin(async tx => {
+        await createKitTables(tx);
+        await revertKitFromV1(tx);
+      });
+      const [u] = await old<{id: string}[]>`insert into users (email, display_name, discord_id, username) values ('Dave@Example.com', 'Dave', 'd9', 'dave') returning id`;
+      const [n] = await old<{id: string}[]>`insert into notifications (user_id, title, body) values (${u!.id}, 't', 'b') returning id`;
+      await old`insert into notification_deliveries (notification_id, provider, ref) values (${n!.id}, 'discord', 'm1'), (${n!.id}, 'sms', 's1')`;
+
+      await old.begin(tx => migrateKitToV1(tx));
+      const [row] = await old<Record<string, unknown>[]>`select * from users`;
+      expect(row).toMatchObject({email: 'dave@example.com', display_name: 'Dave', password_hash: null});
+      expect(row!.email_verified_at).not.toBeNull();
+      expect(Object.keys(row!)).not.toContain('discord_id');
+      expect((await old<{provider: string}[]>`select provider from notification_deliveries`).map(r => r.provider)).toEqual(['sms']);
+      await old`insert into push_subscriptions (user_id, endpoint, p256dh, auth) values (${u!.id}, 'https://push.test/d', 'p', 'a')`;
+
+      await old.begin(tx => revertKitFromV1(tx));
+      const [back] = await old<Record<string, unknown>[]>`select * from users`;
+      expect(back).toMatchObject({email: 'dave@example.com', discord_id: null});
+    } finally {
+      await old.end();
+    }
+  });
+
   test('SecretBox round-trips', async () => {
     const box = app.get(SecretBox);
     const blob = await box.encrypt('hunter2');

@@ -1,13 +1,14 @@
 {
   "name": "@ex-operato/api-kit",
-  "version": "0.3.0",
-  "description": "Reusable NestJS backend kit: Discord auth, JWT, notifications, bridges with a live MQTT link, browser realtime, Postgres migrations, bootstrap. Plus its browser client.",
+  "version": "1.0.0",
+  "description": "Reusable NestJS backend kit: email and password auth, JWT, notifications with Web Push, bridges with a live MQTT link, browser realtime, Postgres migrations, bootstrap. Plus its browser client and service worker.",
   "keywords": [
     "nestjs",
     "nest",
     "backend",
-    "discord",
     "auth",
+    "web-push",
+    "pwa",
     "jwt",
     "drizzle",
     "postgres",
@@ -28,6 +29,9 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "api-kit-vapid": "bin/vapid.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -40,11 +44,14 @@
     "./client": {
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
-    }
+    },
+    "./sw.js": "./sw.js"
   },
   "files": [
+    "bin",
     "dist",
-    "src"
+    "src",
+    "sw.js"
   ],
   "publishConfig": {
     "access": "public",
@@ -60,6 +67,7 @@
   "dependencies": {
     "@ex-operato/bridge-kit": "^0.2.0",
     "jose": "^5.9.6",
+    "web-push": "^3.6.7",
     "ws": "^8.23.1"
   },
   "peerDependencies": {
@@ -82,6 +90,7 @@
     "@types/bun": "^1.1.14",
     "@types/express": "^5.0.0",
     "@types/react": "^19.3.4",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "drizzle-orm": "^0.38.3",
     "express": "^5",

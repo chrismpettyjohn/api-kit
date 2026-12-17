@@ -28,7 +28,7 @@ const toNotification = (r: Row): UserNotification => ({
   createdAt: r.createdAt.toISOString(),
 });
 
-/** `DISABLE_NOTIFICATIONS=true` keeps notifications in the inbox but skips every delivery provider (e.g. Discord DMs). */
+/** `DISABLE_NOTIFICATIONS=true` keeps notifications in the inbox but skips every delivery provider (e.g. Web Push). */
 const deliveryDisabled = () => process.env.DISABLE_NOTIFICATIONS === 'true';
 
 const ownedBy = (userId: string) => eq(notifications.userId, userId);
@@ -113,7 +113,7 @@ export class NotificationService {
     for (const d of deliveries) {
       await this.byName
         .get(d.provider)
-        ?.retract(d.ref)
+        ?.retract?.(d.ref)
         .catch((e: unknown) => this.log.warn(`${d.provider} retract failed: ${errorMessage(e)}`));
     }
   }

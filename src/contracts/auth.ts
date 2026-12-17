@@ -1,25 +1,38 @@
 import {z} from 'zod';
 
-export const DiscordAuthUrlInput = z.object({state: z.string().regex(/^[\w-]{16,128}$/)});
-export type DiscordAuthUrlInput = z.infer<typeof DiscordAuthUrlInput>;
+export const PASSWORD_MIN = 10;
+export const PASSWORD_MAX = 200;
 
-export interface DiscordAuthUrl {
-  url: string;
-}
+const Email = z.string().trim().toLowerCase().email().max(254);
+const Password = z
+  .string()
+  .min(PASSWORD_MIN, `Use at least ${PASSWORD_MIN} characters.`)
+  .max(PASSWORD_MAX, `Use at most ${PASSWORD_MAX} characters.`);
 
-export const DiscordLoginInput = z.object({code: z.string().min(1).max(200)});
-export type DiscordLoginInput = z.infer<typeof DiscordLoginInput>;
+export const RegisterInput = z.object({email: Email, displayName: z.string().trim().min(1).max(80), password: Password});
+export type RegisterInput = z.infer<typeof RegisterInput>;
+
+/** Any non-empty password is accepted here, so older or shorter ones still get the generic error. */
+export const LoginInput = z.object({email: Email, password: z.string().min(1).max(PASSWORD_MAX)});
+export type LoginInput = z.infer<typeof LoginInput>;
+
+export const ForgotPasswordInput = z.object({email: Email});
+export type ForgotPasswordInput = z.infer<typeof ForgotPasswordInput>;
+
+export const ResetPasswordInput = z.object({token: z.string().min(16).max(200), password: Password});
+export type ResetPasswordInput = z.infer<typeof ResetPasswordInput>;
+
+export const ChangePasswordInput = z.object({current: z.string().min(1).max(PASSWORD_MAX), password: Password});
+export type ChangePasswordInput = z.infer<typeof ChangePasswordInput>;
 
 export interface User {
   id: string;
-  username: string | null;
   email: string;
   displayName: string;
-  avatarUrl: string | null;
 }
 
 export interface Me extends User {
-  discordAppInstalled: boolean;
+  hasPassword: boolean;
 }
 
 export interface AuthResponse {

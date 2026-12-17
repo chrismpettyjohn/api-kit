@@ -23,7 +23,8 @@ export interface KitEnv {
   databaseUrl: string;
   jwtSecret: string;
   encryptionKey: string;
-  discord: {clientId: string; clientSecret: string; botSecret: string | undefined};
+  email: {address: string; name: string | undefined; resendApiKey: string | undefined};
+  webPush: {publicKey: string; privateKey: string} | undefined;
 }
 
 const trimSlash = (s: string) => s.replace(/\/$/, '');
@@ -31,7 +32,7 @@ const trimSlash = (s: string) => s.replace(/\/$/, '');
 /**
  * Reads the standard env shared by every app built on the kit:
  * NODE_ENV, PORT, API_URL, WEB_URL, BRIDGE_PATH, POSTGRES_*, JWT_SECRET,
- * POSTGRES_ENCRYPTION_KEY, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_BOT_SECRET.
+ * POSTGRES_ENCRYPTION_KEY, EMAIL_ADDRESS, EMAIL_NAME, RESEND_API_KEY, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY.
  */
 export function readKitEnv(defaults: KitEnvDefaults, env: Env = process.env): KitEnv {
   const isProduction = env.NODE_ENV === 'production';
@@ -57,23 +58,28 @@ export function readKitEnv(defaults: KitEnvDefaults, env: Env = process.env): Ki
     databaseUrl: `postgres://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${env.POSTGRES_HOST ?? 'localhost'}:${env.POSTGRES_PORT ?? '5432'}/${encodeURIComponent(name)}`,
     jwtSecret,
     encryptionKey,
-    discord: {
-      clientId: requiredEnv('DISCORD_CLIENT_ID', env),
-      clientSecret: requiredEnv('DISCORD_CLIENT_SECRET', env),
-      botSecret: env.DISCORD_BOT_SECRET || undefined,
-    },
+    email: {address: requiredEnv('EMAIL_ADDRESS', env), name: env.EMAIL_NAME || undefined, resendApiKey: env.RESEND_API_KEY || undefined},
+    webPush: readWebPush(env),
   };
 }
 
-export function kitOptionsFromEnv(env: KitEnv, appName: string, extra: Partial<Omit<ApiKitOptions, 'discord'>> & {embedColor?: number} = {}): ApiKitOptions {
-  const {embedColor, ...rest} = extra;
+function readWebPush(env: Env): KitEnv['webPush'] {
+  const publicKey = env.VAPID_PUBLIC_KEY;
+  const privateKey = env.VAPID_PRIVATE_KEY;
+  if (!publicKey && !privateKey) return undefined;
+  if (!publicKey || !privateKey) throw new Error('Set both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or neither');
+  return {publicKey, privateKey};
+}
+
+export function kitOptionsFromEnv(env: KitEnv, appName: string, extra: Partial<ApiKitOptions> = {}): ApiKitOptions {
   return {
     appName,
     apiUrl: env.apiUrl,
     webUrl: env.webUrl,
     jwtSecret: env.jwtSecret,
     encryptionKey: env.encryptionKey,
-    discord: {...env.discord, embedColor},
-    ...rest,
+    email: {...env.email, name: env.email.name ?? appName},
+    webPush: env.webPush,
+    ...extra,
   };
 }

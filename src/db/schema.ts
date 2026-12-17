@@ -1,4 +1,4 @@
-import {boolean, index, integer, pgTable, primaryKey, text, timestamp, uuid} from 'drizzle-orm/pg-core';
+import {index, integer, pgTable, primaryKey, text, timestamp, uuid} from 'drizzle-orm/pg-core';
 
 const at = (name: string) => timestamp(name, {withTimezone: true});
 
@@ -11,14 +11,14 @@ const at = (name: string) => timestamp(name, {withTimezone: true});
  */
 export const userColumns = () => ({
   id: uuid('id').primaryKey().defaultRandom(),
-  discordId: text('discord_id').unique(),
-  username: text('username'),
+  /** Always stored lowercased. */
   email: text('email').notNull().unique(),
   displayName: text('display_name').notNull(),
-  avatar: text('avatar'),
-  discordAppInstalled: boolean('discord_app_installed').notNull().default(false),
-  discordDmEnabled: boolean('discord_dm_enabled').notNull().default(true),
-  discordDmBlocked: boolean('discord_dm_blocked').notNull().default(false),
+  /** Null until the user sets one (e.g. accounts moved over from Discord sign-in). */
+  passwordHash: text('password_hash'),
+  emailVerifiedAt: at('email_verified_at'),
+  /** Tokens issued before this are refused (set on password change). */
+  tokensValidAfter: at('tokens_valid_after'),
   createdAt: at('created_at').notNull().defaultNow(),
 });
 
@@ -50,6 +50,41 @@ export const notificationDeliveries = pgTable(
     ref: text('ref').notNull(),
   },
   t => [primaryKey({columns: [t.notificationId, t.provider]})],
+);
+
+const userRef = () =>
+  uuid('user_id')
+    .notNull()
+    .references(() => users.id, {onDelete: 'cascade'});
+
+/** One-time links for setting or resetting a password. Only a SHA-256 of the token is stored. */
+export const passwordTokens = pgTable(
+  'password_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: userRef(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: at('expires_at').notNull(),
+    usedAt: at('used_at'),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  t => [index('password_tokens_user_idx').on(t.userId)],
+);
+
+/** A browser's Web Push subscription. One user can have many (one per device). */
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: userRef(),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    createdAt: at('created_at').notNull().defaultNow(),
+    lastSuccessAt: at('last_success_at'),
+  },
+  t => [index('push_subscriptions_user_idx').on(t.userId)],
 );
 
 export const bridges = pgTable(

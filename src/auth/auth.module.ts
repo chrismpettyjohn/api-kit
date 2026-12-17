@@ -13,7 +13,7 @@ export interface AuthModuleConfig extends AuthModuleOptions {
   controller?: boolean;
 }
 
-/** Discord sign-in, `/auth/*` routes, and the global JWT guard. */
+/** Email and password sign-in, `/auth/*` routes, and the global JWT guard. */
 @Module({})
 export class AuthModule {
   static forRoot(config: AuthModuleConfig = {}): DynamicModule {

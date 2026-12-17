@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, test} from 'bun:test';
-import {ApiError, badgeText, createClient} from '../src/client/index.js';
+import {ApiError, badgeText, createClient, isStandalone, pushSupport} from '../src/client/index.js';
 import {REALTIME_CLOSE, type RealtimeEvent} from '../src/contracts/index.js';
 
 const API = 'https://api.test';
@@ -32,7 +32,7 @@ class FakeSocket {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 const tick = () => new Promise(r => setTimeout(r, 0));
-const me = {id: 'u1', username: 'a', email: 'a@x', displayName: 'A', avatarUrl: null, discordAppInstalled: true};
+const me = {id: 'u1', email: 'a@x', displayName: 'A', hasPassword: true};
 
 const g = globalThis as Record<string, unknown>;
 const saved = {fetch: g.fetch, WebSocket: g.WebSocket, localStorage: g.localStorage, location: g.location};
@@ -142,37 +142,56 @@ describe('realtime', () => {
 });
 
 describe('sign-in', () => {
-  test('round trip: state is checked once and the token is stored', async () => {
-    routes['GET /auth/discord/url'] = () => json({url: 'https://discord.test/oauth'});
-    routes['POST /auth/discord'] = () => json({token: 't9', user: me});
-    const c = createClient({apiUrl: API, storagePrefix: 'app'});
-    void c.startSignIn();
-    await tick();
-    const state = store.get('app.oauthState')!;
-    expect(state).toMatch(/^[0-9a-f]{32}$/);
-    expect(calls.at(-1)!.url).toBe(`${API}/auth/discord/url?state=${state}`);
-    expect(assigned).toEqual(['https://discord.test/oauth']);
+  const body = (i: number) => JSON.parse(String(calls[i]!.init?.body));
 
-    const r = await c.finishSignIn(new URLSearchParams({code: 'abc', state}));
-    expect(r.token).toBe('t9');
-    expect(c.token()).toBe('t9');
-    expect(store.has('app.oauthState')).toBe(false);
-    await expect(c.finishSignIn(new URLSearchParams({code: 'abc', state}))).rejects.toThrow('Sign-in expired. Please try again.');
+  test('signIn, register and resetPassword store the token', async () => {
+    routes['POST /auth/login'] = () => json({token: 't1', user: me});
+    routes['POST /auth/register'] = () => json({token: 't2', user: me}, 201);
+    routes['POST /auth/password/reset'] = () => json({token: 't3', user: me});
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+
+    expect((await c.signIn({email: 'a@x', password: 'pw'})).token).toBe('t1');
+    expect(c.token()).toBe('t1');
+    expect(body(0)).toEqual({email: 'a@x', password: 'pw'});
+    await c.register({email: 'a@x', displayName: 'A', password: 'long enough pw'});
+    expect(store.get('app.token')).toBe('t2');
+    await c.resetPassword('tok', 'new password!!');
+    expect(c.token()).toBe('t3');
+    expect(JSON.parse(String(calls.find(x => x.url.endsWith('/auth/password/reset'))!.init?.body))).toEqual({token: 'tok', password: 'new password!!'});
   });
 
-  test('cancelled and failed redirects', async () => {
+  test('a failed sign-in rejects with the server message and keeps signed out', async () => {
+    routes['POST /auth/login'] = () => json({message: 'Wrong email or password.'}, 401);
     const c = createClient({apiUrl: API, storagePrefix: 'app'});
-    await expect(c.finishSignIn(new URLSearchParams({error: 'access_denied'}))).rejects.toThrow('Discord sign-in was cancelled.');
-    await expect(c.finishSignIn(new URLSearchParams({error: 'server_error'}))).rejects.toThrow('Discord sign-in failed.');
+    await expect(c.signIn({email: 'a@x', password: 'pw'})).rejects.toThrow('Wrong email or password.');
+    expect(c.token()).toBeNull();
   });
 
-  test('reconnectDiscord waits out its cooldown', async () => {
-    routes['GET /auth/discord/url'] = () => json({url: 'https://discord.test/oauth'});
+  test('forgotPassword posts the email', async () => {
+    routes['POST /auth/password/forgot'] = () => new Response(null, {status: 204});
     const c = createClient({apiUrl: API, storagePrefix: 'app'});
-    c.reconnectDiscord();
-    c.reconnectDiscord();
-    await tick();
-    expect(assigned).toHaveLength(1);
+    await c.forgotPassword('a@x');
+    expect(body(0)).toEqual({email: 'a@x'});
+  });
+
+  test('changePassword swaps in the new token', async () => {
+    store.set('app.token', 'old');
+    routes['POST /auth/password/change'] = () => json({token: 'new', user: me});
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    await c.changePassword({current: 'a', password: 'b'});
+    expect(c.token()).toBe('new');
+  });
+});
+
+describe('push and install outside a browser', () => {
+  test('report unsupported and do nothing', async () => {
+    expect(pushSupport()).toBe('unsupported');
+    expect(isStandalone()).toBe(false);
+    const c = createClient({apiUrl: API, storagePrefix: 'app'});
+    c.start();
+    await c.syncPush();
+    expect(c.usePush.getState()).toMatchObject({support: 'unsupported', subscribed: false});
+    expect(c.useInstallPrompt).toBeFunction();
   });
 });
 
