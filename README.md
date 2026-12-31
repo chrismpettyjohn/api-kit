@@ -50,11 +50,11 @@ Keep them for good. Subscriptions are tied to the public key, so new keys cut of
 
 ## Sign-in
 
-`AuthModule.forRoot({hooks?, imports?, welcome?, controller?})` adds a global JWT guard (opt out per route with `@Public()`) and these routes:
+`AuthModule.forRoot({hooks?, imports?, welcome?, signupDisabled?, controller?})` adds a global JWT guard (opt out per route with `@Public()`) and these routes:
 
 | Route | |
 | --- | --- |
-| `POST /auth/register {email, displayName, password}` | Creates the user, runs `hooks.onUserCreated` in the same transaction, sends `welcome`. 409 if the email is taken. |
+| `POST /auth/register {email, displayName, password}` | Creates the user, runs `hooks.onUserCreated` in the same transaction, sends `welcome`. 409 if the email is taken, 403 with `signupDisabled`. |
 | `POST /auth/login {email, password}` | One generic 401 for any failure, including accounts with no password yet. |
 | `POST /auth/password/forgot {email}` | Always 204. Emails `${webUrl}/reset-password?token=...`, valid for an hour, if the account exists. |
 | `POST /auth/password/reset {token, password}` | Sets the password, marks the email verified, signs out other sessions, signs in. |
@@ -62,6 +62,8 @@ Keep them for good. Subscriptions are tied to the public key, so new keys cut of
 | `GET /auth/me` | `{id, email, displayName, hasPassword}` |
 
 Emails are stored lowercased. Passwords are 10–200 characters, hashed with scrypt. Login, register, forgot and reset are rate limited in memory, per IP and per account.
+
+In your own guards, `TokenService.sessionFrom(req.headers.authorization)` gives the session, or undefined when the header is missing or not valid.
 
 ## Notifications
 
@@ -71,6 +73,7 @@ Emails are stored lowercased. Passwords are 10–200 characters, hashed with scr
 | --- | --- |
 | `GET /notifications`, `GET /notifications/unread` | Inbox and unread count. |
 | `POST /notifications/read`, `POST /notifications/:id/read` | Mark read. |
+| `DELETE /notifications` | Empties the inbox (`NotificationService.clear(userId)`). |
 | `POST /notifications/test` | Sends a test notification. |
 | `GET /notifications/push` | `{available, publicKey}` |
 | `PUT /notifications/push/subscription {endpoint, keys, userAgent?}` | Saves this device's subscription (it moves to whoever signed in last). |
@@ -79,6 +82,11 @@ Emails are stored lowercased. Passwords are 10–200 characters, hashed with scr
 Pushes go out with urgency `high` and a 24-hour TTL. Subscriptions the push service reports gone (404/410) are deleted.
 
 **What Web Push can and can't do.** Notifications show on the lock screen and as banners, and set the app icon's badge. On iPhone and iPad (iOS/iPadOS 16.4+) push only works from the app added to the home screen, and the permission prompt must follow a tap. Web Push can't send Critical Alerts or break through Silent or Focus. iOS shows every push, so a delivered notification can't be withdrawn; the client closes them when the app opens instead.
+
+## Database
+
+- **Migrations:** wire `Migrator` to one CLI file with `await runMigrationCli(migrator)`, then run it with `up`, `revert` or `create <name>`. `runMigrationCli(migrator, undefined, {afterUp})` runs extra setup after `up`.
+- **Errors:** `{provide: APP_FILTER, useClass: DatabaseErrorFilter}` answers 400 for values Postgres can't parse and 404 for a missing referenced row, instead of 500. `isUniqueViolation(e)` spots a duplicate key, e.g. to answer 409.
 
 ## Live updates
 
@@ -126,20 +134,30 @@ client.start(); // realtime socket, unread count and badge, service worker and p
 - **`api(path, {method?, body?})`** sends the token and JSON, throws `ApiError` (with `status` and the server's message) on non-2xx, and signs out on a 401. `useAuth` holds `{token, me}`; `me` loads from `/auth/me` after every sign-in.
 - **Sign-in:** `signIn({email, password})`, `register({email, displayName, password})`, `forgotPassword(email)`, `resetPassword(token, password)` and `changePassword({current, password})`. Each signs in on success, or rejects with an `ApiError` whose message is ready to show. Your web app needs a `/reset-password` route that reads `?token=`.
 - **Push:** `pushSupport()` is `'ok'`, `'needs-install'` (iOS outside the home-screen app), `'denied'` or `'unsupported'`. Call `enablePush()` straight from a tap; `disablePush()` turns it off for this device. `usePush` holds `{support, subscribed, available}`. On start and after every sign-in the subscription is re-sent, so a renewed one keeps working; signing out unsubscribes the device.
-- **Installing:** `isStandalone()` tells the installed app from a browser tab. `installPlatform()` is `'ios-safari'`, `'ios-other'` (in-app browsers), `'android'`, `'desktop-chromium'`, `'desktop-safari'` or `'unsupported'`. `useInstallPrompt()` gives `{canPrompt, installed, promptInstall}` for Chromium's install prompt.
+- **Installing:** `isStandalone()` tells the installed app from a browser tab. `installPlatform()` is `'ios-safari'`, `'ios-other'` (in-app browsers), `'android'`, `'desktop-chromium'`, `'desktop-safari'` or `'unsupported'`. `useInstallPrompt()` gives `{canPrompt, installed, promptInstall}` for Chromium's install prompt. `useStandalone()` is `isStandalone()` as a hook.
 - **Realtime:** `useRealtime(type, listener)` or `onRealtime(type, listener)`. `ready` reaches every listener after each (re)connect. `nextRealtime(type, match, ms)` waits for one event. The socket follows sign-in changes, reconnects with backoff, and stops after a refused or expired token.
-- **Notifications:** `useUnread`, `refetchUnread`, `fetchInbox`, `markRead`, `markAllRead`, `badgeText`. The unread count also sets the app icon's badge, and opening the app closes notifications already shown.
+- **Notifications:** `useUnread`, `refetchUnread`, `fetchInbox`, `markRead`, `markAllRead`, `clearInbox`, `badgeText`. `onNotificationTap(navigate)` routes a notification tapped while the app is open; it returns a cleanup. The unread count also sets the app icon's badge, and opening the app closes notifications already shown.
 - **Version reloads:** when `appVersion` is set, the page reloads (once per server version) after the API reports another build, at a moment the user won't lose work.
 
 ## Service worker
 
-Push needs a service worker at your web app's root. Copy the kit's into your public folder, e.g. with a `postinstall` script:
+Push needs a service worker at your web app's root. With Vite, add the kit's plugin, which serves it in dev and adds it to the build:
+
+```ts
+import {kitServiceWorker} from '@ex-operato/api-kit/vite';
+
+export default defineConfig({plugins: [react(), kitServiceWorker()]});
+```
+
+`appVersion` is exported from `@ex-operato/api-kit/vite` too, so the web build can stamp the same version the API reports without loading NestJS.
+
+Without Vite, copy the worker into your public folder, e.g. with a `postinstall` script:
 
 ```sh
 cp node_modules/@ex-operato/api-kit/sw.js public/sw.js
 ```
 
-It shows each push (icon `/icon-192.png`, badge `/badge-96.png`), sets the app badge, and on tap focuses the open app and posts `{type: 'navigate', url}` to it (route it with your router), or opens a new window at `url`. It doesn't cache anything, so deploys and version reloads work as before. Your web app also needs a manifest with `"display": "standalone"` to be installable.
+It shows each push (icon `/icon-192.png`, badge `/badge-96.png`), sets the app badge, and on tap focuses the open app and posts `{type: 'navigate', url}` to it (route it with `onNotificationTap`), or opens a new window at `url`. It doesn't cache anything, so deploys and version reloads work as before. Your web app also needs a manifest with `"display": "standalone"` to be installable.
 
 ## Migrating from 0.x
 

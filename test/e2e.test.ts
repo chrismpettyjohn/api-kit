@@ -5,7 +5,8 @@ import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import postgres from 'postgres';
 import {z} from 'zod';
 import {createBridgeLink} from '@ex-operato/bridge-kit';
-import {Controller, HttpCode, Injectable, Module, Post, Res, type OnModuleInit} from '@nestjs/common';
+import {APP_FILTER} from '@nestjs/core';
+import {Controller, Get, HttpCode, Injectable, Module, Post, Res, type OnModuleInit} from '@nestjs/common';
 import type {Response} from 'express';
 import type {NestExpressApplication} from '@nestjs/platform-express';
 import {
@@ -16,7 +17,13 @@ import {
   BridgeModule,
   BridgeService,
   CurrentBridge,
+  DatabaseErrorFilter,
   DatabaseModule,
+  isUniqueViolation,
+  sameSecret,
+  runMigrationCli,
+  AUTH_OPTIONS,
+  type AuthModuleOptions,
   Migrator,
   migrateKitToV1,
   revertKitFromV1,
@@ -101,6 +108,18 @@ class SyncController {
   }
 }
 
+@Controller('errors')
+class ErrorController {
+  @Get('bad-uuid')
+  async badUuid() {
+    await sql`select 'nope'::uuid`;
+  }
+  @Get('other')
+  async other() {
+    await sql`select * from no_such_table`;
+  }
+}
+
 const bridgeMessages: {bridgeId: string; payload: unknown}[] = [];
 const readyBridges: string[] = [];
 
@@ -135,8 +154,8 @@ class LiveBridge implements OnModuleInit {
     }),
     RealtimeModule.forRoot(),
   ],
-  controllers: [SyncController],
-  providers: [LiveBridge],
+  controllers: [SyncController, ErrorController],
+  providers: [LiveBridge, {provide: APP_FILTER, useClass: DatabaseErrorFilter}],
 })
 class AppModule {}
 
@@ -297,6 +316,25 @@ describe('auth', () => {
     expect(await r.json()).toMatchObject({email: 'alice@example.com', displayName: 'Alice', hasPassword: true});
   });
 
+  test('sessionFrom reads an Authorization header, or gives undefined', async () => {
+    const tokens = app.get(TokenService);
+    expect((await tokens.sessionFrom(`Bearer ${token}`))?.userId).toBe(await tokens.verify(token));
+    expect(await tokens.sessionFrom('Bearer nope')).toBeUndefined();
+    expect(await tokens.sessionFrom(undefined)).toBeUndefined();
+  });
+
+  test('signupDisabled refuses registration', async () => {
+    const opts = app.get<AuthModuleOptions>(AUTH_OPTIONS, {strict: false});
+    opts.signupDisabled = true;
+    try {
+      const res = await api('/auth/register', json({email: 'late@example.com', displayName: 'Late', password: 'correct horse battery'}));
+      expect(res.status).toBe(403);
+      expect(await sql`select 1 from users where email = 'late@example.com'`).toHaveLength(0);
+    } finally {
+      opts.signupDisabled = false;
+    }
+  });
+
   test('login is rate limited', async () => {
     const tries = [];
     for (let i = 0; i < 11; i++) tries.push((await api('/auth/login', json({email: 'carol@example.com', password: 'wrong password!!'}))).status);
@@ -339,6 +377,18 @@ describe('auth', () => {
       expect(delivered.length).toBe(before);
       const inbox = (await (await api('/notifications', {token})).json()) as {items: {title: string}[]};
       expect(inbox.items[0]!.title).toBe('Quiet');
+    });
+
+    test('clear empties only this inbox and retracts what was delivered', async () => {
+      const userId = await app.get(TokenService).verify(token);
+      const [other] = await sql`select id from users where id <> ${userId} limit 1`;
+      const kept = await app.get(NotificationService).notify(other!.id, {title: 'Theirs', body: 'x'});
+      const gone = await app.get(NotificationService).notify(userId, {title: 'Mine', body: 'x'});
+      expect((await api('/notifications', {method: 'DELETE', token})).status).toBe(204);
+      expect(await (await api('/notifications', {token})).json()).toEqual({items: [], unread: 0});
+      expect(await sql`select 1 from notifications where id = ${kept.id}`).toHaveLength(1);
+      await until(() => retracted.includes(`ref-${gone.id}`));
+      expect(retracted).not.toContain(`ref-${kept.id}`);
     });
 
     test('push: settings, subscribe, deliver, drop gone endpoints, unsubscribe', async () => {
@@ -494,6 +544,25 @@ describe('auth', () => {
 });
 
 describe('utilities', () => {
+  test('DatabaseErrorFilter: bad values are 400, other database errors stay 500', async () => {
+    const auth = await app.get(TokenService).issue((await sql`select id from users limit 1`)[0]!.id);
+    expect((await api('/errors/bad-uuid', {token: auth})).status).toBe(400);
+    expect((await api('/errors/other', {token: auth})).status).toBe(500);
+  });
+
+  test('isUniqueViolation', async () => {
+    const taken = await sql`insert into users (email, display_name) select email, display_name from users limit 1`.catch((e: unknown) => e);
+    expect(isUniqueViolation(taken)).toBe(true);
+    expect(isUniqueViolation(new Error('x'))).toBe(false);
+    expect(isUniqueViolation(null)).toBe(false);
+  });
+
+  test('sameSecret', () => {
+    expect(sameSecret('abc', 'abc')).toBe(true);
+    expect(sameSecret('abc', 'abd')).toBe(false);
+    expect(sameSecret('abc', 'abcd')).toBe(false);
+  });
+
   test('password hashes verify and differ per call', async () => {
     const a = await hashPassword('hunter2 hunter2');
     expect(a).not.toBe(await hashPassword('hunter2 hunter2'));
@@ -545,5 +614,8 @@ describe('utilities', () => {
     expect(await m.revertLast()).toBe('0000_init');
     expect(await m.up()).toEqual(['0000_init']);
     expect(await m.up()).toEqual([]);
+    let after = 0;
+    await runMigrationCli(m, ['up'], {afterUp: async () => void after++});
+    expect(after).toBe(1);
   });
 });

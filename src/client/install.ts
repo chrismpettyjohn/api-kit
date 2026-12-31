@@ -1,4 +1,5 @@
 import {create} from 'zustand';
+import {useSyncExternalStore} from 'react';
 
 export type InstallPlatform = 'ios-safari' | 'ios-other' | 'android' | 'desktop-chromium' | 'desktop-safari' | 'unsupported';
 
@@ -15,6 +16,15 @@ export function isStandalone(): boolean {
   const nav = navigator as Navigator & {standalone?: boolean};
   return nav.standalone === true || ['standalone', 'fullscreen', 'minimal-ui'].some(m => window.matchMedia?.(`(display-mode: ${m})`).matches);
 }
+
+function watchStandalone(onChange: () => void): () => void {
+  const media = window.matchMedia('(display-mode: standalone)');
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+/** `isStandalone()` as a hook: re-renders when the page moves into or out of the installed app. */
+export const useStandalone = (): boolean => useSyncExternalStore(watchStandalone, isStandalone, () => false);
 
 export function isIos(): boolean {
   const ua = navigator.userAgent;

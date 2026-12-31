@@ -1,5 +1,6 @@
 import {eq} from 'drizzle-orm';
 import {SignJWT, jwtVerify} from 'jose';
+import {bearerToken} from '../common/bearer.js';
 import {users} from '../db/schema.js';
 import {DB, type KitDb} from '../db/database.module.js';
 import {Inject, Injectable, Optional} from '@nestjs/common';
@@ -27,6 +28,13 @@ export class TokenService {
   /** Returns the user id, or throws. */
   async verify(token: string): Promise<string> {
     return (await this.session(token)).userId;
+  }
+
+  /** The session behind an `Authorization` header, or undefined when it's missing or not valid. For guards and public routes. */
+  async sessionFrom(authorization: unknown): Promise<Awaited<ReturnType<this['session']>> | undefined> {
+    const token = bearerToken(authorization);
+    if (!token) return undefined;
+    return this.session(token).catch(() => undefined) as Promise<Awaited<ReturnType<this['session']>> | undefined>;
   }
 
   /**

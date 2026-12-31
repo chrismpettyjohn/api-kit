@@ -25,6 +25,12 @@ export class NotificationController {
     return this.notifications.inbox(u);
   }
 
+  @Delete()
+  @HttpCode(204)
+  clear(@UserId() u: string): Promise<void> {
+    return this.notifications.clear(u);
+  }
+
   @Get('unread')
   unread(@UserId() u: string): Promise<UnreadCount> {
     return this.notifications.unreadCount(u);

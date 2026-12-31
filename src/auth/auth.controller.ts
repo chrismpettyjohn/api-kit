@@ -2,7 +2,8 @@ import type {Request} from 'express';
 import {ZodBody} from '../common/zod.js';
 import {AuthService} from './auth.service.js';
 import {Public, UserId} from './auth.decorators.js';
-import {Controller, Get, HttpCode, Post, Req} from '@nestjs/common';
+import {AUTH_OPTIONS, type AuthModuleOptions} from './auth.hooks.js';
+import {Controller, ForbiddenException, Get, HttpCode, Inject, Post, Req} from '@nestjs/common';
 import {
   ChangePasswordInput,
   ForgotPasswordInput,
@@ -17,11 +18,15 @@ const ipOf = (req: Request) => req.ip ?? req.socket.remoteAddress ?? 'unknown';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private auth: AuthService) {}
+  constructor(
+    private auth: AuthService,
+    @Inject(AUTH_OPTIONS) private opts: AuthModuleOptions,
+  ) {}
 
   @Public()
   @Post('register')
   register(@ZodBody(RegisterInput) body: RegisterInput, @Req() req: Request): Promise<AuthResponse> {
+    if (this.opts.signupDisabled) throw new ForbiddenException('Sign-ups are closed.');
     return this.auth.register(body, ipOf(req));
   }
 

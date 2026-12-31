@@ -1,7 +1,7 @@
 import {DB, type KitDb} from '../db/database.module.js';
 import {errorMessage} from '../contracts/error.js';
 import {notificationDeliveries, notifications} from '../db/schema.js';
-import {and, count, desc, eq, inArray, isNull, sql} from 'drizzle-orm';
+import {and, count, desc, eq, inArray, isNull, sql, type SQLWrapper} from 'drizzle-orm';
 import {RealtimeService} from '../realtime/realtime.service.js';
 import {Inject, Injectable, Logger, NotFoundException, Optional} from '@nestjs/common';
 import {NOTIFICATION_PROVIDERS, type NotificationProvider} from './notification.provider.js';
@@ -17,6 +17,7 @@ const cols = {
   readAt: notifications.readAt,
   createdAt: notifications.createdAt,
 };
+type Delivery = Pick<typeof notificationDeliveries.$inferSelect, 'provider' | 'ref'>;
 type Row = Pick<typeof notifications.$inferSelect, keyof typeof cols>;
 
 const toNotification = (r: Row): UserNotification => ({
@@ -91,6 +92,15 @@ export class NotificationService {
     void this.retract(read.map(r => r.id));
   }
 
+  /** Deletes the user's whole inbox, and withdraws anything still showing. */
+  async clear(userId: string): Promise<void> {
+    const mine = this.db.select({id: notifications.id}).from(notifications).where(ownedBy(userId));
+    const deliveries = await this.takeDeliveries(mine);
+    await this.db.delete(notifications).where(ownedBy(userId));
+    this.changed(userId);
+    void this.withdraw(deliveries);
+  }
+
   private changed(userId: string) {
     this.realtime?.notify(userId, {type: 'notifications'});
   }
@@ -106,10 +116,17 @@ export class NotificationService {
 
   private async retract(notificationIds: string[]) {
     if (!notificationIds.length) return;
-    const deliveries = await this.db
+    await this.withdraw(await this.takeDeliveries(notificationIds));
+  }
+
+  private takeDeliveries(notificationIds: string[] | SQLWrapper): Promise<Delivery[]> {
+    return this.db
       .delete(notificationDeliveries)
       .where(inArray(notificationDeliveries.notificationId, notificationIds))
       .returning({provider: notificationDeliveries.provider, ref: notificationDeliveries.ref});
+  }
+
+  private async withdraw(deliveries: Delivery[]) {
     for (const d of deliveries) {
       await this.byName
         .get(d.provider)

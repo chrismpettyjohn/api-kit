@@ -44,6 +44,9 @@ export function createNotifications(auth: Auth, realtime: Realtime) {
   const markRead = (id: string) => auth.api(`/notifications/${id}/read`, {method: 'POST'});
   const markAllRead = () => auth.api('/notifications/read', {method: 'POST'});
 
+  /** Deletes the whole inbox. */
+  const clearInbox = () => auth.api('/notifications', {method: 'DELETE'});
+
   let started = false;
 
   /** Keep the unread count current across sign-in changes and realtime pings. Safe to call more than once. */
@@ -63,5 +66,5 @@ export function createNotifications(auth: Auth, realtime: Realtime) {
     onVisible();
   }
 
-  return {useUnread, setUnread, refetchUnread, fetchInbox, markRead, markAllRead, watchUnread};
+  return {useUnread, setUnread, refetchUnread, fetchInbox, markRead, markAllRead, clearInbox, watchUnread};
 }

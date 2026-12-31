@@ -12,6 +12,7 @@ export * from './common/app-version.js';
 export * from './common/request-logger.js';
 export * from './common/upgrade.js';
 
+export * from './db/errors.js';
 export * from './db/schema.js';
 export * from './db/migrator.js';
 export * from './db/kit-tables.js';

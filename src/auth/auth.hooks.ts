@@ -18,6 +18,8 @@ export interface AuthHooks {
 export interface AuthModuleOptions {
   /** Sent to each new user right after registration. */
   welcome?: AppNotification;
+  /** Refuses `POST /auth/register` with a 403, e.g. for invite-only apps. */
+  signupDisabled?: boolean;
 }
 
 export const AUTH_HOOKS = Symbol('AUTH_HOOKS');

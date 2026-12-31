@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash, timingSafeEqual} from 'node:crypto';
 
 const enc = new TextEncoder();
 
@@ -39,6 +39,13 @@ export function createSecretBox(secret: string) {
 
 export function randomToken(bytes = 24): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString('base64url');
+}
+
+/** Compares two secrets (API keys, signatures) without leaking how much matched through timing. */
+export function sameSecret(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
 }
 
 export const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');

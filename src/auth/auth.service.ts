@@ -5,6 +5,7 @@ import {MailService} from '../email/mail.service.js';
 import {errorMessage} from '../contracts/error.js';
 import {and, eq, gt, isNull} from 'drizzle-orm';
 import {randomToken, sha256Hex} from '../common/crypto.js';
+import {isUniqueViolation} from '../db/errors.js';
 import {DB, type KitDb} from '../db/database.module.js';
 import {API_KIT_OPTIONS, type ApiKitOptions} from '../core/options.js';
 import {burnPasswordCheck, hashPassword, verifyPassword} from './password.util.js';
@@ -27,7 +28,6 @@ const BAD_RESET = 'This link has expired or was already used. Ask for a new one.
 const userCols = {id: users.id, email: users.email, displayName: users.displayName, passwordHash: users.passwordHash};
 type UserRow = {id: string; email: string; displayName: string; passwordHash: string | null};
 
-const isUniqueViolation = (e: unknown) => (e as {code?: string})?.code === '23505';
 const signedIn = ({id, email, displayName}: UserRow): SignedInUser => ({id, email, displayName});
 
 export const toMe = (u: UserRow): Me => ({id: u.id, email: u.email, displayName: u.displayName, hasPassword: !!u.passwordHash});

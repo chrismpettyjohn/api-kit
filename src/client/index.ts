@@ -8,8 +8,9 @@ import {createNotifications} from './notifications.js';
 
 export {ApiError, type ApiInit, type AuthState} from './auth.js';
 export {badgeText} from './notifications.js';
+export {onNotificationTap} from './tap.js';
 export {storage} from './storage.js';
-export {isIos, isStandalone, installPlatform, type InstallPlatform} from './install.js';
+export {isIos, isStandalone, useStandalone, installPlatform, type InstallPlatform} from './install.js';
 export {pushSupport, type PushSupport, type PushState} from './push.js';
 export type {RealtimeListener} from './realtime.js';
 

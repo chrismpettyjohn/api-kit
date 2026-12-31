@@ -118,16 +118,22 @@ export async function down(sql: Sql) {
   }
 }
 
+export interface MigrationCliOptions {
+  /** Runs after `up`, even when nothing was applied, e.g. TimescaleDB setup. */
+  afterUp?: () => Promise<void>;
+}
+
 /**
  * Tiny CLI: `up` | `revert` | `create <name>`. Wire it from one file:
  *   await runMigrationCli(migrator);   // bun src/db/migrate.cli.ts up
  */
-export async function runMigrationCli(migrator: Migrator, argv: string[] = process.argv.slice(2)): Promise<void> {
+export async function runMigrationCli(migrator: Migrator, argv: string[] = process.argv.slice(2), opts: MigrationCliOptions = {}): Promise<void> {
   const [cmd, ...rest] = argv;
   switch (cmd ?? 'up') {
     case 'up': {
       const applied = await migrator.up();
       for (const name of applied) console.log(`migrated ${name}`);
+      await opts.afterUp?.();
       console.log(applied.length ? 'Migrations applied' : 'Already up to date');
       return;
     }

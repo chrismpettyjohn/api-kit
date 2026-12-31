@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, test} from 'bun:test';
-import {ApiError, badgeText, createClient, isStandalone, pushSupport} from '../src/client/index.js';
+import {ApiError, badgeText, createClient, isStandalone, onNotificationTap, pushSupport} from '../src/client/index.js';
 import {REALTIME_CLOSE, type RealtimeEvent} from '../src/contracts/index.js';
 
 const API = 'https://api.test';
@@ -211,6 +211,33 @@ describe('notifications', () => {
     c.logout();
     await tick();
     expect(c.useUnread.getState().count).toBeUndefined();
+  });
+
+  test('clearInbox deletes the inbox', async () => {
+    routes['DELETE /notifications'] = () => new Response(null, {status: 204});
+    await createClient({apiUrl: API, storagePrefix: 'app'}).clearInbox();
+    expect(calls.at(-1)).toMatchObject({url: `${API}/notifications`, init: {method: 'DELETE'}});
+  });
+
+  test('onNotificationTap routes in-app paths only, until cleaned up', () => {
+    const worker = new EventTarget();
+    const had = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', {value: worker, configurable: true});
+    try {
+      const seen: string[] = [];
+      const post = (data: unknown) => worker.dispatchEvent(new MessageEvent('message', {data}));
+      const stop = onNotificationTap(to => seen.push(to));
+      post({type: 'navigate', url: '/snakes/1'});
+      post({type: 'navigate', url: 'https://evil.test'});
+      post({type: 'other', url: '/no'});
+      post(null);
+      stop();
+      post({type: 'navigate', url: '/late'});
+      expect(seen).toEqual(['/snakes/1']);
+    } finally {
+      if (had) Object.defineProperty(navigator, 'serviceWorker', had);
+      else delete (navigator as {serviceWorker?: unknown}).serviceWorker;
+    }
   });
 
   test('badge text caps at 99+', () => {
